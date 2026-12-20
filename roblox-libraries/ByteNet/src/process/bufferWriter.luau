@@ -67,12 +67,19 @@ end
 
 -- this exists solely for the unknown and instance data type. Will likely be obselete soon enough
 function bufferWriter.reference(value: any)
+	-- [AUDIT BN-4] The index is one byte: a 256th reference in the same frame used to wrap to 0
+	-- and deliver the wrong value. Fail loudly instead.
+	if #references >= 255 then
+		error("ByteNet: more than 255 inst/unknown values queued on one channel in a single frame")
+	end
+
 	table.insert(references, value)
 	local index = #references
 
+	alloc(1) -- [AUDIT BN-4] was missing; callers happened to alloc first
 	buffer.writeu8(buff, cursor, index)
 	cursor += 1
-	print(references)
+	-- [AUDIT BN-3] removed a leftover debug print(references) that ran on every inst/unknown write
 end
 
 function bufferWriter.u16(value: number)
@@ -83,7 +90,18 @@ end
 
 function bufferWriter.i16(value: number)
 	alloc(2)
-	buffer.writeu16(buff, cursor, value)
+	buffer.writei16(buff, cursor, value) -- [AUDIT BN-6] was writeu16
+	cursor += 2
+end
+
+-- [AUDIT BN-7] Length prefixes are u16. Longer strings, buffers, arrays and maps used to wrap
+-- silently and desync the rest of the frame's packets.
+function bufferWriter.len16(length: number)
+	if length > 65535 then
+		error(`ByteNet: length {length} is over the 65535 limit for strings, buffers, arrays and maps`)
+	end
+	alloc(2)
+	buffer.writeu16(buff, cursor, length)
 	cursor += 2
 end
 
@@ -111,7 +129,7 @@ end
 
 function bufferWriter.f64NoAlloc(value: number)
 	buffer.writef64(buff, cursor, value)
-	cursor += 4
+	cursor += 8 -- [AUDIT BN-5] was 4, which corrupted every value written after an f64
 end
 
 function bufferWriter.f32(value: number)

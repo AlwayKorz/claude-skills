@@ -37,6 +37,11 @@ return function(incomingBuffer: buffer, references: { [number]: unknown }?, play
 		local packet = ref[buffer.readu8(incomingBuffer, readCursor)]
 		readCursor += 1
 
+		-- [AUDIT BN-1] Unknown packet ID: the rest of the buffer can't be parsed, stop here
+		if packet == nil then
+			return
+		end
+
 		local value, valueLength = packet.reader(incomingBuffer, readCursor)
 
 		readCursor += valueLength

@@ -84,19 +84,28 @@ return function(props: types.packetProps<types.dataTypeInterface<any>>, id: numb
 	end
 
 	function exported.wait()
-		-- define it up here so we can use it to disconnect
-		local index: number
-
 		local runningThread = coroutine.running()
-		table.insert(listeners, function(data, player)
+		local listener
+		local fired = false
+		listener = function(data, player)
+			if fired then
+				return
+			end
+			fired = true
+
+			-- [AUDIT BN-8] Remove by identity. The old code stored #listeners at connect time, so once any
+			-- other listener was added or removed it deleted the wrong one. Removal is deferred because
+			-- read.luau is iterating this list right now; removing mid-loop skipped the next listener.
+			task.defer(function()
+				local index = table.find(listeners, listener)
+				if index then
+					table.remove(listeners, index)
+				end
+			end)
+
 			task.spawn(runningThread, data, player)
-
-			-- Disconnects the listener
-			table.remove(listeners, index)
-		end)
-
-		-- we connected, time to set the index for when we need to disconnect.
-		index = #listeners
+		end
+		table.insert(listeners, listener)
 
 		-- the listener will resume the thread
 		return coroutine.yield()

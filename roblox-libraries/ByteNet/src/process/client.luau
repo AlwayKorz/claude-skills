@@ -39,7 +39,7 @@ local unreliable: types.channelData = create()
 local clientProcess = {}
 
 function clientProcess.sendReliable(id: number, writer: (value: any) -> (), data: { [string]: any })
-	reliable = load(reliable)
+	load(reliable) -- [AUDIT BN-9] load() returns nothing; assigning it set the channel to nil until export()
 
 	alloc(1)
 	u8(id)
@@ -49,7 +49,7 @@ function clientProcess.sendReliable(id: number, writer: (value: any) -> (), data
 end
 
 function clientProcess.sendUnreliable(id: number, writer: (value: any) -> (), data: { [string]: any })
-	unreliable = load(unreliable)
+	load(unreliable) -- [AUDIT BN-9] see above: a writer error used to leave this nil and kill the Heartbeat sender
 
 	alloc(1)
 	u8(id)

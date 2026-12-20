@@ -30,7 +30,12 @@ function values.access(name: string): replicatedValue.replicatedValueType
 	end
 
 	if runContext == "client" then
-		local potentialValueInstance = valueFolder:FindFirstChild(name)
+		-- [AUDIT BN-11] FindFirstChild raced replication: a client that required the namespace before the
+		-- server's StringValue arrived got nil and errored. Wait for it instead.
+		local potentialValueInstance = valueFolder:WaitForChild(name, 30)
+		if potentialValueInstance == nil then
+			error(`ByteNet: namespace "{name}" never replicated from the server (is it defined there?)`)
+		end
 		if potentialValueInstance and potentialValueInstance:IsA("StringValue") then
 			-- set up the value and return it
 			local value = replicatedValue(potentialValueInstance)

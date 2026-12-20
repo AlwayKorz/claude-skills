@@ -40,6 +40,10 @@ return function(
 
 		for key in packets do
 			count += 1
+			-- [AUDIT BN-10] Packet IDs are written as one byte; a 256th packet used to wrap and collide
+			if count > 255 then
+				error("ByteNet: more than 255 packets defined across all namespaces")
+			end
 			constructedNamespace.packets[key] = count
 			result[key] = packets[key](count)
 
@@ -57,9 +61,16 @@ return function(
 		local namespaceData = namespaceReplicator:read() :: types.namespaceData
 
 		for key, packet in packets do
-			result[key] = packet(namespaceData.packets[key])
+			local id = namespaceData.packets[key]
+			-- [AUDIT BN-11] Used to fail with "table index is nil" when the client defines a packet the
+			-- server namespace doesn't have (usually a stale or mismatched definition)
+			if id == nil then
+				error(`ByteNet: packet "{key}" in namespace "{name}" was not defined on the server`)
+			end
 
-			packetIDs.set(namespaceData.packets[key], result[key])
+			result[key] = packet(id)
+
+			packetIDs.set(id, result[key])
 		end
 	end
 

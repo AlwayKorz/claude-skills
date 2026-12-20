@@ -120,13 +120,16 @@ function Zone.new(container)
 	end
 
 	-- Setup touched receiver functions where applicable
-	Zone.touchedConnectionActions = {}
+	-- [AUDIT ZP-1] These used to live on the shared Zone class table, which every Zone.new() overwrote.
+	-- Each closure captures its own zone, so with two or more zones every Touched event was routed to
+	-- whichever zone was created last. Store them per zone instead.
+	self.touchedConnectionActions = {}
 	for _, triggerType in pairs(triggerTypes) do
 		local methodName = ("_%sTouchedZone"):format(triggerType)
 		local correspondingMethod = self[methodName]
 		if correspondingMethod then
 			self.trackingTouchedTriggers[triggerType] = {}
-			Zone.touchedConnectionActions[triggerType] = function(touchedItem)
+			self.touchedConnectionActions[triggerType] = function(touchedItem)
 				correspondingMethod(self, touchedItem)
 			end
 		end
@@ -337,8 +340,9 @@ function Zone:_update()
 		end
 	end
 	local partProperties = {"Size", "Position"}
+	-- [AUDIT ZP-4] CollisionGroupId is deprecated; CollisionGroup (the group name) replaces it
 	local function verifyDefaultCollision(instance)
-		if instance.CollisionGroupId ~= 0 then
+		if instance.CollisionGroup ~= "Default" then
 			error("Zone parts must belong to the 'Default' (0) CollisionGroup! Consider using zone:relocate() if you wish to move zones outside of workspace to prevent them interacting with other parts.")
 		end
 	end
@@ -347,14 +351,16 @@ function Zone:_update()
 			self._updateConnections:add(part:GetPropertyChangedSignal(prop):Connect(update), "Disconnect")
 		end
 		verifyDefaultCollision(part)
-		self._updateConnections:add(part:GetPropertyChangedSignal("CollisionGroupId"):Connect(function()
+		self._updateConnections:add(part:GetPropertyChangedSignal("CollisionGroup"):Connect(function()
 			verifyDefaultCollision(part)
 		end), "Disconnect")
 	end
 	local containerEvents = {"ChildAdded", "ChildRemoved"}
 	for _, holder in pairs(holders) do
 		for _, event in pairs(containerEvents) do
-			self._updateConnections:add(self.container[event]:Connect(function(child)
+			-- [AUDIT ZP-2] Was self.container[event]: the top container got connected once per holder, and
+			-- parts added to or removed from sub-folders/models never updated the zone
+			self._updateConnections:add(holder[event]:Connect(function(child)
 				if child:IsA("BasePart") then
 					update()
 				end
@@ -437,7 +443,7 @@ function Zone:_updateTouchedConnection(triggerType)
 	local touchedJanitor = self[touchedJanitorName]
 	if not touchedJanitor then return end
 	for _, basePart in pairs(self.zoneParts) do
-		touchedJanitor:add(basePart.Touched:Connect(self.touchedConnectionActions[triggerType], self), "Disconnect")
+		touchedJanitor:add(basePart.Touched:Connect(self.touchedConnectionActions[triggerType]), "Disconnect") -- [AUDIT ZP-1] RBXScriptSignal:Connect takes one argument; the extra self was ignored
 	end
 end
 
@@ -473,11 +479,10 @@ function Zone:_partTouchedZone(part)
 	local enterTime = os.clock()
 	local partJanitor = self.janitor:add(Janitor.new(), "destroy")
 	trackingDict[part] = partJanitor
-	local instanceClassesToIgnore = {Seat = true, VehicleSeat = true}
-	local instanceNamesToIgnore = {HumanoidRootPart = true}
-	if not (instanceClassesToIgnore[part.ClassName] or not instanceNamesToIgnore[part.Name])  then
-		part.CanTouch = false
-	end
+	-- [AUDIT ZP-3] Removed CanTouch toggling. The original condition was inverted (it switched CanTouch off
+	-- only on HumanoidRootParts, breaking other Touched mechanics for that character), and cleanup forced
+	-- CanTouch = true, re-enabling it on parts the developer had switched off. A library shouldn't change
+	-- properties of parts it doesn't own; trackingDict above already ignores repeat Touched events.
 	--
 	local partVolume = round((part.Size.X * part.Size.Y * part.Size.Z), 5)
 	self.totalPartVolume += partVolume
@@ -515,7 +520,6 @@ function Zone:_partTouchedZone(part)
 	end), "Disconnect")
 	partJanitor:add(function()
 		trackingDict[part] = nil
-		part.CanTouch = true
 		self.totalPartVolume = round((self.totalPartVolume - partVolume), 5)
 	end, true)
 end

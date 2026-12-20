@@ -39,14 +39,20 @@ end
 local globalReliable: types.channelData = create()
 local globalUnreliable: types.channelData = create()
 
--- TODO handle invalid data better
 local function onServerEvent(player: Player, data, references)
 	-- Only accept buffer data
 	if not (typeof(data) == "buffer") then
 		return
 	end
 
-	read(data, references, player)
+	-- [AUDIT BN-1] Client data is untrusted. A malformed buffer (unknown packet ID, truncated value)
+	-- used to throw inside the reader on every send, which an exploiter can spam. Drop the batch instead.
+	-- The references table also comes from the client: inst/unknown values must be validated by listeners.
+	if references ~= nil and typeof(references) ~= "table" then
+		return
+	end
+
+	pcall(read, data, references, player)
 end
 
 local function playerAdded(player)
@@ -57,6 +63,13 @@ local function playerAdded(player)
 	if not perPlayerUnreliable[player] then
 		perPlayerUnreliable[player] = create()
 	end
+end
+
+-- [AUDIT BN-2] Channels were never removed, so every player who ever joined kept two 256+ byte
+-- buffers (and a reference to the Player) alive for the life of the server.
+local function playerRemoving(player)
+	perPlayerReliable[player] = nil
+	perPlayerUnreliable[player] = nil
 end
 
 local serverProcess = {}
@@ -72,7 +85,7 @@ function serverProcess.sendAllReliable(id: number, writer: (value: any) -> (), d
 end
 
 function serverProcess.sendAllUnreliable(id: number, writer: (value: any) -> (), data: { [string]: any })
-	load(globalUnreliable or create())
+	load(globalUnreliable)
 
 	alloc(1)
 	u8(id)
@@ -87,7 +100,13 @@ function serverProcess.sendPlayerReliable(
 	writer: (value: any) -> (),
 	data: { [string]: any }
 )
-	load(perPlayerReliable[player] or create())
+	-- [AUDIT BN-2] Sending to a player who left (or not yet added) used to create a channel that was
+	-- never sent or freed. Skip instead.
+	local channel = perPlayerReliable[player]
+	if not channel then
+		return
+	end
+	load(channel)
 
 	alloc(1)
 	u8(id)
@@ -102,7 +121,12 @@ function serverProcess.sendPlayerUnreliable(
 	writer: (value: any) -> (),
 	data: { [string]: any }
 )
-	load(perPlayerUnreliable[player])
+	-- [AUDIT BN-2] Used to error on a player with no channel (left, or not yet added)
+	local channel = perPlayerUnreliable[player]
+	if not channel then
+		return
+	end
+	load(channel)
 
 	alloc(1)
 	u8(id)
@@ -127,6 +151,7 @@ function serverProcess.start()
 	end
 
 	Players.PlayerAdded:Connect(playerAdded)
+	Players.PlayerRemoving:Connect(playerRemoving)
 
 	RunService.Heartbeat:Connect(function()
 		-- Check if the channel has anything before trying to send it
@@ -146,21 +171,25 @@ function serverProcess.start()
 			table.clear(globalUnreliable.references)
 		end
 
-		for _, player in Players:GetPlayers() do
-			if perPlayerReliable[player].cursor > 0 then
-				local b, r = dump(perPlayerReliable[player])
+		-- [AUDIT BN-2] Iterate the channel tables instead of indexing them by Players:GetPlayers(),
+		-- which errored for a player whose PlayerAdded hadn't run yet
+		for player, channel in perPlayerReliable do
+			if channel.cursor > 0 then
+				local b, r = dump(channel)
 				reliableRemote:FireClient(player, b, r)
 
-				perPlayerReliable[player].cursor = 0
-				table.clear(perPlayerReliable[player].references)
+				channel.cursor = 0
+				table.clear(channel.references)
 			end
+		end
 
-			if perPlayerUnreliable[player].cursor > 0 then
-				local b, r = dump(perPlayerUnreliable[player])
+		for player, channel in perPlayerUnreliable do
+			if channel.cursor > 0 then
+				local b, r = dump(channel)
 				unreliableRemote:FireClient(player, b, r)
 
-				perPlayerUnreliable[player].cursor = 0
-				table.clear(perPlayerUnreliable[player].references)
+				channel.cursor = 0
+				table.clear(channel.references)
 			end
 		end
 	end)

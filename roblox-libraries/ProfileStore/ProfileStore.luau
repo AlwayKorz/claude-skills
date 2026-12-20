@@ -369,7 +369,9 @@ local function WaitInUpdateQueue(session_token) --> next_in_queue()
 	return function()
 		local next_co = table.remove(queue, 1)
 		if next_co ~= nil then
-			coroutine.resume(next_co)
+			-- [AUDIT PS-3] task.spawn instead of coroutine.resume: errors are reported instead of swallowed,
+			-- and the resumed thread runs through the task scheduler like the rest of the module
+			task.spawn(next_co)
 		else
 			UpdateQueue[session_token] = nil
 		end
@@ -1333,11 +1335,20 @@ function ProfileStore.New(store_name, template)
 
 end
 
+-- [AUDIT PS-2] MessagingService calls can throw (throttling, outages). Unprotected, they printed errors from
+-- spawned threads; a failed subscribe now falls back to regular auto-save conflict handling quietly.
+local function SafePublish(topic, data)
+	local success, error_message = pcall(MessagingService.PublishAsync, MessagingService, topic, data)
+	if success == false then
+		warn(`[{script.Name}]: MessagingService publish failed - {tostring(error_message)}`)
+	end
+end
+
 local function RobloxMessageSubscription(profile, unique_session_id)
 
 	local last_roblox_message = 0
-	
-	local roblox_message_subscription = MessagingService:SubscribeAsync("PS_" .. unique_session_id, function(message)
+
+	local subscribe_success, roblox_message_subscription = pcall(MessagingService.SubscribeAsync, MessagingService, "PS_" .. unique_session_id, function(message)
 		if type(message.Data) == "table" and message.Data.LoadCount == profile.SessionLoadCount then
 			-- High reaction rate, based on numPlayers × 10 DataStore budget as of writing
 			if os.clock() - last_roblox_message > 6 then 
@@ -1352,6 +1363,11 @@ local function RobloxMessageSubscription(profile, unique_session_id)
 			end
 		end
 	end)
+
+	if subscribe_success == false then
+		warn(`[{script.Name}]: MessagingService subscribe failed - {tostring(roblox_message_subscription)}`)
+		return -- Session conflicts are still resolved through regular DataStore auto-saves, just slower
+	end
 
 	if profile:IsActive() == true then
 		profile.roblox_message_subscription = roblox_message_subscription
@@ -1582,7 +1598,7 @@ function ProfileStore:StartSessionAsync(profile_key, params)
 						-- Request the remote server to end its session:
 						if type(active_session[3]) == "string" then
 							local session_load_count = loaded_data.MetaData.SessionLoadCount or 0
-							task.spawn(MessagingService.PublishAsync, MessagingService, "PS_" .. active_session[3], {LoadCount = session_load_count, EndSession = true})
+							task.spawn(SafePublish, "PS_" .. active_session[3], {LoadCount = session_load_count, EndSession = true})
 						end
 						
 						-- Attempt to load the profile again after a delay
@@ -1708,7 +1724,7 @@ function ProfileStore:MessageAsync(profile_key, message)
 				
 				if type(active_session) == "table" and type(active_session[3]) == "string" then
 					-- Request the remote server to auto-save sooner and receive the message:
-					task.spawn(MessagingService.PublishAsync, MessagingService, "PS_" .. active_session[3], {LoadCount = session_load_count})
+					task.spawn(SafePublish, "PS_" .. active_session[3], {LoadCount = session_load_count})
 				end
 				
 			end
@@ -1812,6 +1828,8 @@ function ProfileStore:RemoveAsync(profile_key)
 
 	if type(profile_key) ~= "string" or string.len(profile_key) == 0 then
 		error(`[{script.Name}]: Invalid profile_key`)
+	elseif string.len(profile_key) > 50 then -- [AUDIT PS-4] Same 50 character DataStore key limit as the other methods
+		error(`[{script.Name}]: profile_key is too long`)
 	end
 
 	if ProfileStore.IsClosing == true then
@@ -1893,7 +1911,7 @@ function ProfileVersionQuery.New(profile_store, profile_key, sort_direction, min
 
 end
 
-function MoveVersionQueryQueue(self) -- Hidden ProfileVersionQuery method
+local function MoveVersionQueryQueue(self) -- Hidden ProfileVersionQuery method; [AUDIT PS-1] was an accidental global
 	while #self.query_queue > 0 do
 
 		local queue_entry = table.remove(self.query_queue, 1)
@@ -2122,6 +2140,15 @@ RunService.Heartbeat:Connect(function()
 		local os_clock = os.clock()
 		while os_clock - LastAutoSave > auto_save_index_speed do
 			LastAutoSave = LastAutoSave + auto_save_index_speed
+			-- [AUDIT PS-5] An OnSave listener that calls :EndSession() shrinks AutoSaveList during this loop;
+			-- re-read the length so a stale index can't return nil and error on profile.load_timestamp
+			auto_save_list_length = #AutoSaveList
+			if auto_save_list_length == 0 then
+				break
+			end
+			if AutoSaveIndex > auto_save_list_length then
+				AutoSaveIndex = 1
+			end
 			local profile = AutoSaveList[AutoSaveIndex]
 			if os_clock - profile.load_timestamp < AUTO_SAVE_PERIOD / 2 then
 				-- This profile is freshly loaded - auto saving immediately is not necessary:

@@ -35,6 +35,12 @@ return function(valueObject: StringValue): replicatedValueType
 	-- important note: We freeze the table on the client to ensure that it never is modified
 	-- We initialize _luauData as an empty table because on the server, we don't need to freeze it.
 	if runContext == "client" then
+		-- [AUDIT BN-11] The server parents the StringValue before writing to it, so the client can see an
+		-- empty Value first; JSONDecode("") errors. Wait for the first write.
+		if valueObject.Value == "" then
+			valueObject.Changed:Wait()
+		end
+
 		self._luauData = table.freeze(HttpService:JSONDecode(valueObject.Value))
 
 		valueObject.Changed:Connect(function(value: string)

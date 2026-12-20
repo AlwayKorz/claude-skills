@@ -1,7 +1,7 @@
 local bufferWriter = require(script.Parent.Parent.process.bufferWriter)
 local types = require(script.Parent.Parent.types)
 
-local u16 = bufferWriter.u16
+local u16 = bufferWriter.len16 -- [AUDIT BN-7] range-checked length prefix
 
 --[[
 	Create a new array with the given dataTypeInterface
